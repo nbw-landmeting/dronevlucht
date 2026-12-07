@@ -30,3 +30,4 @@ Upload een nieuwe `index.html` in de repository. GitHub Pages zet de nieuwe vers
 ## Op de gsm
 
 Open de link en kies "Toevoegen aan beginscherm" (iPhone: deelknop; Android: menu). De tool opent dan als app met eigen icoon.
+
