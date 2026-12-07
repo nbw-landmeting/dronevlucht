@@ -1,0 +1,467 @@
+<!DOCTYPE html>
+<html lang="nl-BE">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NBW Drone vluchtcheck</title>
+<meta name="theme-color" content="#bfe3ee">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" type="image/png" href="icon-192.png">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Overpass:wght@400;600;800&family=Overpass+Mono:wght@500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<style>
+/* VOICE: nuchter werfinstrument, oordeel eerst
+   IDEA: legende van een stafkaart + preflight-checklist
+   PICTURE: groot GO / OPGELET / NO-GO oordeel met 48u-tijdlijn
+   COLOUR+TYPE: survey map palet, Overpass
+   LAYOUT: zoekbalk, oordeel + factoren links, tijdlijn rechts, instellingen onderaan */
+:root{color-scheme:light dark;--bg:light-dark(#fbfbf2,#0d1c24);--panel:light-dark(#ffffff,#132a35);--sea:light-dark(#bfe3ee,#123847);--ink:light-dark(#13242e,#e6eef2);--mut:light-dark(#4d6470,#9fb4bf);--line:light-dark(#d9dccb,#24414e);--brown:#a8551b;--mag:#d6127e;--go:#2e7d4f;--warn:#c98a00;--no:#c8323b;--unk:#8a98a0}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Overpass,system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3{line-height:1.1;margin:0;text-wrap:balance}
+.band{padding:clamp(20px,3vw,40px) max(4vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+.mono{font-family:"Overpass Mono",ui-monospace,monospace}
+button,input,select{font:inherit;font-size:16px}
+:focus-visible{outline:3px solid var(--mag);outline-offset:2px}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+
+<style>
+header{background:var(--sea);border-bottom:2px solid var(--brown)}
+header h1{font-size:clamp(28px,4vw,42px);font-weight:800}
+header p{margin:6px 0 18px;color:var(--mut)}
+form.q{display:grid;grid-template-columns:minmax(0,1fr) auto auto auto;gap:10px;align-items:end}
+form.q label{display:grid;gap:4px;font-size:13px;font-weight:600}
+form.q input,form.q select{height:46px;padding:0 12px;border:1px solid var(--brown);border-radius:6px;background:var(--panel);color:var(--ink)}
+form.q input[type=number]{width:96px}
+.btn{height:46px;padding:0 20px;border:0;border-radius:6px;background:var(--ink);color:var(--bg);font-weight:800;cursor:pointer}
+.btn.ghost{background:transparent;color:var(--ink);border:1px solid var(--brown)}
+.row{display:flex;gap:10px;flex-wrap:wrap;margin-top:10px}
+@media(max-width:760px){form.q{grid-template-columns:1fr 1fr}form.q .addr{grid-column:1/-1}form.q .btn{grid-column:1/-1}}
+</style>
+<header class="band"><div class="wrap">
+  <h1>Kan de dronevlucht doorgaan?</h1>
+  <p>Geef een werfadres of coördinaten (lat, lon) in. De tool toetst wind op vlieghoogte, rukwind, neerslag, zicht, wolkenbasis, temperatuur, Kp-index en daglicht aan de limieten van het toestel.</p>
+  <form class="q" id="f" autocomplete="off">
+    <label class="addr">Adres of coördinaten<input id="addr" list="sug" placeholder="bv. Nieuwpoortsesteenweg 1, Middelkerke of 51.155, 2.765" required></label>
+    <datalist id="sug"></datalist>
+    <label>Toestel<select id="prof"></select></label>
+    <label>Vlieghoogte (m)<input id="alt" type="number" min="10" max="120" step="5" value="80"></label>
+    <button class="btn" type="submit">Check</button>
+  </form>
+  <div class="row"><button class="btn ghost" id="geo" type="button">Gebruik mijn locatie</button><span id="msg" role="status" style="align-self:center;color:var(--mut)"></span></div>
+</div></header>
+
+<style>
+.mapband{padding-bottom:0}
+.mapbar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:10px 0}
+.mb{height:44px;padding:0 14px;border:1px solid var(--brown);border-radius:6px;background:var(--panel);color:var(--ink);font-weight:600;cursor:pointer}
+.mb.on{background:var(--mag);border-color:var(--mag);color:#fff}
+.mb:disabled{opacity:.45;cursor:default}
+#map{height:clamp(320px,52vh,520px);border:1px solid var(--line);border-radius:10px;cursor:crosshair}
+#zinfo{font-weight:600}
+.vx{background:#fff;border:3px solid var(--mag);border-radius:50%;cursor:move}
+.vx.first{background:var(--mag)}
+#out{width:100%;min-height:90px;margin-top:8px;font:13px "Overpass Mono",monospace;border:1px solid var(--line);border-radius:6px;background:var(--panel);color:var(--ink);padding:8px}
+</style>
+<section class="band mapband"><div class="wrap">
+  <div class="mapbar">
+    <button class="mb" id="draw" type="button">Zone tekenen</button>
+    <button class="mb" id="undo" type="button">Laatste punt weg</button>
+    <button class="mb" id="clear" type="button">Zone wissen</button>
+    <button class="btn" id="zcheck" type="button">Check zone</button>
+    <span id="zinfo" class="sub"></span>
+  </div>
+  <div id="map" role="application" aria-label="Kaart: klik om een punt te checken of hoekpunten van de zone te plaatsen"></div>
+  <p class="sub">Klik op de kaart om een punt te checken. Met "Zone tekenen" klik je de hoekpunten aan. Klik op het eerste punt of dubbelklik om de zone te sluiten. Je kan de hoekpunten achteraf verslepen. Rechtsboven kies je de achtergrond: OSM, orthofoto of GRB van Digitaal Vlaanderen.</p>
+  <div class="mapbar">
+    <button class="mb" id="kml" type="button">Download KML</button>
+    <button class="mb" id="cpl72" type="button">Kopieer hoekpunten Lambert 72</button>
+    <button class="mb" id="cpgj" type="button">Kopieer GeoJSON</button>
+  </div>
+  <textarea id="out" readonly hidden aria-label="Exportresultaat"></textarea>
+</div></section>
+
+<style>
+main .grid{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,7fr);gap:24px;align-items:start}
+@media(max-width:900px){main .grid{grid-template-columns:1fr}}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:20px}
+.verdict{display:flex;gap:16px;align-items:center;padding:18px 20px;border-radius:10px;color:#fff;background:var(--unk)}
+.verdict b{font-size:clamp(34px,5vw,52px);font-weight:800;line-height:1}
+.verdict span{display:block;font-size:15px;opacity:.95}
+.s0{background:var(--go)}.s1{background:var(--warn)}.s2{background:var(--no)}
+.loc{margin:12px 0 4px;font-weight:600}.sub{color:var(--mut);font-size:14px}
+table{width:100%;border-collapse:collapse;margin-top:14px}
+td,th{padding:8px 6px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top;font-size:15px}
+th{font-size:13px;color:var(--mut);font-weight:600}
+td.v{text-align:right;white-space:nowrap;font-family:"Overpass Mono",monospace}
+.dot{display:inline-block;width:12px;height:12px;border-radius:50%;background:var(--unk);margin-right:8px;vertical-align:-1px}
+.d0{background:var(--go)}.d1{background:var(--warn)}.d2{background:var(--no)}
+.note{color:var(--mut);font-size:13px;display:block}
+.empty{padding:40px 10px;text-align:center;color:var(--mut)}
+</style>
+<main class="band"><div class="wrap grid">
+  <section class="card" id="left">
+    <div class="verdict" id="verdict"><div><b>Nog geen check</b><span>Geef een locatie in om te starten.</span></div></div>
+    <div class="loc" id="loc"></div><div class="sub" id="coords"></div>
+    <table class="stack" id="tbl" hidden><thead><tr><th>Factor</th><th>Waarde</th><th>Beoordeling</th></tr></thead><tbody id="rows"></tbody></table>
+  </section>
+
+<style>
+.tl h2{font-size:22px}
+.days{display:grid;gap:14px;margin-top:14px}
+.day h3{font-size:14px;color:var(--mut);font-weight:600;margin-bottom:6px}
+.hrs{display:grid;grid-template-columns:repeat(24,minmax(0,1fr));gap:3px}
+.hr{height:46px;border:0;border-radius:4px;background:var(--unk);color:#fff;font:600 11px "Overpass Mono",monospace;cursor:pointer;padding:0;display:flex;align-items:flex-end;justify-content:center;padding-bottom:3px;opacity:.9}
+.hr.night{opacity:.38}.hr.sel{outline:3px solid var(--mag);outline-offset:1px;opacity:1}
+.hr.blank{background:transparent;cursor:default}
+@media(max-width:600px){.hrs{grid-template-columns:repeat(12,minmax(0,1fr))}.hr{height:40px}}
+.legend{display:flex;gap:14px;flex-wrap:wrap;font-size:13px;color:var(--mut);margin-top:10px}
+.win{margin:16px 0 0;padding:0;list-style:none;display:grid;gap:6px}
+.win li{padding:10px 12px;border-left:4px solid var(--go);background:light-dark(#eef6f0,#163428);border-radius:4px}
+.links{display:flex;gap:10px;flex-wrap:wrap;margin-top:16px}
+.links a{color:var(--ink);border:1px solid var(--brown);border-radius:6px;padding:10px 14px;text-decoration:none;font-weight:600;font-size:15px}
+.ap{margin-top:16px;font-size:14px}
+</style>
+  <section class="card tl">
+    <h2>Komende 48 uur</h2>
+    <div class="sub">Klik een uur voor de details. Gedimde blokken vallen buiten daglicht.</div>
+    <div class="days" id="days"><div class="empty">Nog geen gegevens.</div></div>
+    <div class="legend"><span><i class="dot d0"></i>Go</span><span><i class="dot d1"></i>Opgelet</span><span><i class="dot d2"></i>No-go</span></div>
+    <h3 style="margin-top:20px;font-size:17px">Beste vliegvensters (daglicht, go)</h3>
+    <ul class="win" id="win"><li style="border-color:var(--unk);background:transparent">Nog geen gegevens.</li></ul>
+    <div class="links" id="links"></div>
+    <div class="ap" id="ap"></div>
+  </section>
+</div></main>
+
+<style>
+details.set{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:16px 20px}
+details.set summary{cursor:pointer;font-weight:800;font-size:18px}
+.th{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:12px 20px;margin-top:14px}
+.th label{display:grid;gap:4px;font-size:14px;font-weight:600}
+.th input,.th select{height:44px;padding:0 10px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--ink)}
+.th small{font-weight:400;color:var(--mut)}
+footer{color:var(--mut);font-size:13px}
+footer p{max-width:900px}
+</style>
+<section class="band" style="padding-top:0"><div class="wrap">
+  <details class="set">
+    <summary>Limieten per toestel aanpassen</summary>
+    <p class="sub">Standaardwaarden: fabrikantspecificaties (DJI). Leg ze strakker volgens jullie operationeel handboek / PDRA. Wijzigingen worden in deze browser bewaard.</p>
+    <div class="th" id="th"></div>
+    <div class="row"><button class="btn ghost" id="reset" type="button">Standaardwaarden herstellen</button></div>
+  </details>
+</div></section>
+
+<footer class="band" style="padding-top:0"><div class="wrap">
+  <p>Bronnen: weersverwachting Open-Meteo (best match-model, wind op 10/80/120/180 m), Kp-index NOAA SWPC (3-uursblokken, UTC), adressen via Geolocation Service Digitaal Vlaanderen met OpenStreetMap Nominatim als terugval. Rukwind op vlieghoogte en wolkenbasis zijn schattingen. Deze tool vervangt de preflight-check niet: geozones, NOTAM's en toelatingen blijven de verantwoordelijkheid van de piloot (Droneguide, DAA).</p>
+</div></footer>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/proj4js/2.8.0/proj4.js"></script>
+<script>
+{
+const PROFILES={
+  p4rtk:{name:"DJI Phantom 4 RTK",windMax:10,margin:70,tMin:0,tMax:40,rain:"none"},
+  m4d:{name:"DJI Matrice 4D",windMax:12,margin:70,tMin:-20,tMax:50,rain:"ip55"},
+  eigen:{name:"Eigen profiel",windMax:10,margin:70,tMin:0,tMax:40,rain:"none"}
+};
+const COMMON={visNo:1000,visWarn:3000,kpWarn:4,kpNo:5,sunMin:15,night:false,coldWarn:5};
+const AERO=[["EBOS","Oostende-Brugge",51.1989,2.8622],["EBFN","Koksijde (Defensie)",51.0903,2.6528],["EBKT","Kortrijk-Wevelgem",50.8172,3.2047],["EBUL","Ursel",51.1442,3.4753],["EBGT","Gent Sint-Denijs-Westrem",51.0047,3.6625],["EBAW","Antwerpen",51.1894,4.4603],["EBBR","Brussel-Nationaal / Melsbroek",50.9014,4.4844],["EBCI","Charleroi",50.4592,4.4538],["EBLG","Luik",50.6374,5.4432],["EBBE","Beauvechain (Defensie)",50.7586,4.7683],["EBBL","Kleine-Brogel (Defensie)",51.1683,5.4700],["EBCV","Chièvres",50.5758,3.8311],["EBFS","Florennes (Defensie)",50.2433,4.6458],["LFQQ","Lille-Lesquin",50.5619,3.0894]];
+const WC={0:"helder",1:"overwegend helder",2:"half bewolkt",3:"bewolkt",45:"mist",48:"rijpmist",51:"lichte motregen",53:"motregen",55:"dichte motregen",56:"ijzel (licht)",57:"ijzel",61:"lichte regen",63:"regen",65:"zware regen",66:"aanvriezende regen",67:"aanvriezende regen",71:"lichte sneeuw",73:"sneeuw",75:"zware sneeuw",77:"sneeuwkorrels",80:"lichte buien",81:"buien",82:"zware buien",85:"sneeuwbuien",86:"zware sneeuwbuien",95:"onweer",96:"onweer met hagel",99:"onweer met zware hagel"};
+const LBL=["Go","Opgelet","No-go"];
+const $=id=>document.getElementById(id);
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const fmt=(v,d=1)=>v==null||isNaN(v)?"n.b.":Number(v).toLocaleString("nl-BE",{minimumFractionDigits:d,maximumFractionDigits:d});
+const tz="Europe/Brussels";
+const hh=ms=>new Date(ms).toLocaleTimeString("nl-BE",{hour:"2-digit",minute:"2-digit",timeZone:tz});
+const dayname=ms=>new Date(ms).toLocaleDateString("nl-BE",{weekday:"long",day:"2-digit",month:"2-digit",timeZone:tz});
+const store={get(k,d){try{const v=localStorage.getItem("nbwdrone_"+k);return v?JSON.parse(v):d}catch(e){return d}},set(k,v){try{localStorage.setItem("nbwdrone_"+k,JSON.stringify(v))}catch(e){}}};
+
+let prof=store.get("profiles",null)||JSON.parse(JSON.stringify(PROFILES));
+let common=Object.assign({},COMMON,store.get("common",{}));
+let S={loc:null,w:null,kp:[],hours:[],sel:0};
+
+$("prof").innerHTML=Object.keys(PROFILES).map(k=>`<option value="${k}">${esc(prof[k].name)}</option>`).join("");
+$("prof").value=store.get("profKey","p4rtk");
+$("alt").value=store.get("alt",80);
+$("addr").value=store.get("addr","");
+
+function renderSettings(){
+  const k=$("prof").value,p=prof[k];
+  const f=(id,lab,v,step,hint)=>`<label>${lab}<input data-k="${id}" type="number" step="${step}" value="${v}">${hint?`<small>${hint}</small>`:""}</label>`;
+  $("th").innerHTML=`<label style="grid-column:1/-1">Profiel: ${esc(p.name)}</label>`+
+   f("p.windMax","Max. wind (m/s)",p.windMax,0.5,"windweerstand volgens specificatie")+
+   f("p.margin","Opgelet vanaf (% van max.)",p.margin,5,"")+
+   f("p.tMin","Min. temperatuur (°C)",p.tMin,1,"")+
+   f("p.tMax","Max. temperatuur (°C)",p.tMax,1,"")+
+   `<label>Neerslag<select data-k="p.rain"><option value="none"${p.rain==="none"?" selected":""}>Niet waterdicht: geen neerslag</option><option value="ip55"${p.rain==="ip55"?" selected":""}>IP55: lichte neerslag aanvaard</option></select></label>`+
+   f("c.visNo","No-go zicht onder (m)",common.visNo,100,"")+
+   f("c.visWarn","Opgelet zicht onder (m)",common.visWarn,100,"VLOS")+
+   f("c.kpWarn","Opgelet vanaf Kp",common.kpWarn,1,"")+
+   f("c.kpNo","No-go vanaf Kp",common.kpNo,1,"")+
+   f("c.sunMin","Min. zonnehoogte (°)",common.sunMin,1,"schaduwen bij fotogrammetrie")+
+   f("c.coldWarn","Batterij opgelet onder (°C)",common.coldWarn,1,"")+
+   `<label>Vluchten buiten daglicht<select data-k="c.night"><option value="0"${!common.night?" selected":""}>Niet toegestaan</option><option value="1"${common.night?" selected":""}>Toegestaan (volgens handboek)</option></select></label>`;
+}
+$("th").addEventListener("change",e=>{
+  const el=e.target,key=el.dataset.k;if(!key)return;
+  const [o,n]=key.split(".");let v=el.value;
+  if(n==="night")v=v==="1";else if(n!=="rain")v=parseFloat(v);
+  if(o==="p")prof[$("prof").value][n]=v;else common[n]=v;
+  store.set("profiles",prof);store.set("common",common);
+  if(S.w)analyse();
+});
+$("reset").addEventListener("click",()=>{prof=JSON.parse(JSON.stringify(PROFILES));common=Object.assign({},COMMON);store.set("profiles",prof);store.set("common",common);renderSettings();if(S.w)analyse()});
+$("prof").addEventListener("change",()=>{store.set("profKey",$("prof").value);renderSettings();if(S.w)analyse()});
+$("alt").addEventListener("change",()=>{store.set("alt",+$("alt").value);if(S.w)analyse()});
+renderSettings();
+
+function msg(t){$("msg").textContent=t}
+
+async function geocode(q){
+  const m=q.trim().match(/^(-?\d+(?:[.,]\d+)?)\s*[,; ]\s*(-?\d+(?:[.,]\d+)?)$/);
+  if(m){const lat=+m[1].replace(",","."),lon=+m[2].replace(",",".");return{lat,lon,label:`Coördinaten ${fmt(lat,5)}, ${fmt(lon,5)}`}}
+  try{
+    const r=await fetch("https://geo.api.vlaanderen.be/geolocation/v4/Location?c=1&q="+encodeURIComponent(q));
+    if(r.ok){const j=await r.json();const L=j.LocationResult&&j.LocationResult[0];
+      if(L)return{lat:L.Location.Lat_WGS84,lon:L.Location.Lon_WGS84,x72:L.Location.X_Lambert72,y72:L.Location.Y_Lambert72,label:L.FormattedAddress,src:"Adressenregister Vlaanderen"}}
+  }catch(e){}
+  const r=await fetch("https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&countrycodes=be,nl,fr,lu,de&q="+encodeURIComponent(q));
+  const j=await r.json();
+  if(!j.length)throw new Error("Adres niet gevonden.");
+  return{lat:+j[0].lat,lon:+j[0].lon,label:j[0].display_name,src:"OpenStreetMap"};
+}
+
+let sugT;
+$("addr").addEventListener("input",()=>{
+  clearTimeout(sugT);const q=$("addr").value.trim();if(q.length<4||/^-?\d/.test(q))return;
+  sugT=setTimeout(async()=>{try{const r=await fetch("https://geo.api.vlaanderen.be/geolocation/v4/Suggestion?c=6&q="+encodeURIComponent(q));if(!r.ok)return;const j=await r.json();
+    $("sug").innerHTML=(j.SuggestionResult||[]).map(s=>`<option value="${esc(s)}">`).join("")}catch(e){}},300);
+});
+
+async function loadWeather(lat,lon){
+  const h="temperature_2m,dew_point_2m,precipitation,precipitation_probability,weather_code,cloud_cover_low,visibility,wind_speed_10m,wind_speed_80m,wind_speed_120m,wind_speed_180m,wind_direction_10m,wind_gusts_10m";
+  const u=`https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&hourly=${h}&daily=sunrise,sunset&wind_speed_unit=ms&timezone=auto&timeformat=unixtime&forecast_days=3`;
+  const r=await fetch(u);if(!r.ok)throw new Error("Weersverwachting niet beschikbaar ("+r.status+").");
+  return r.json();
+}
+async function loadKp(){
+  try{const r=await fetch("https://services.swpc.noaa.gov/products/noaa-planetary-k-index-forecast.json");const j=await r.json();
+    let rows=Array.isArray(j[0])?j.slice(1).map(a=>({t:a[0],kp:+a[1],o:a[2]})):j.map(o=>({t:o.time_tag,kp:+o.kp,o:o.observed}));
+    return rows.map(x=>({ms:Date.parse(String(x.t).replace(" ","T")+(/Z|[+-]\d\d:?\d\d$/.test(x.t)?"":"Z")),kp:x.kp,o:x.o})).filter(x=>!isNaN(x.ms));
+  }catch(e){return[]}
+}
+
+function sunElev(ms,lat,lon){
+  const r=Math.PI/180,n=(ms-946728000000)/864e5;
+  const L=(280.46+0.9856474*n)%360,g=((357.528+0.9856003*n)%360)*r;
+  const lam=(L+1.915*Math.sin(g)+0.02*Math.sin(2*g))*r,eps=(23.439-4e-7*n)*r;
+  const ra=Math.atan2(Math.cos(eps)*Math.sin(lam),Math.cos(lam)),dec=Math.asin(Math.sin(eps)*Math.sin(lam));
+  const gmst=((18.697374558+24.06570982441908*n)%24+24)%24;
+  const H=(gmst*15+lon)*r-ra;
+  return Math.asin(Math.sin(lat*r)*Math.sin(dec)+Math.cos(lat*r)*Math.cos(dec)*Math.cos(H))/r;
+}
+function windAt(h,i,alt){
+  const lv=[[10,h.wind_speed_10m[i]],[80,h.wind_speed_80m[i]],[120,h.wind_speed_120m[i]],[180,h.wind_speed_180m[i]]].filter(x=>x[1]!=null);
+  if(!lv.length)return null;if(alt<=lv[0][0])return lv[0][1];
+  for(let k=1;k<lv.length;k++)if(alt<=lv[k][0]){const[a,va]=lv[k-1],[b,vb]=lv[k];return va+(vb-va)*(alt-a)/(b-a)}
+  return lv[lv.length-1][1];
+}
+const dirTxt=d=>d==null?"":["N","NO","O","ZO","Z","ZW","W","NW"][Math.round(d/45)%8];
+
+function evalHour(i){
+  const h=S.w.hourly,p=prof[$("prof").value],alt=+$("alt").value||80,ms=h.time[i]*1000,lat=S.loc.lat,lon=S.loc.lon;
+  const it=[],add=(f,v,st,note)=>it.push({f,v,st,note});
+  const wMax=p.windMax,wWarn=wMax*p.margin/100;
+  const w=windAt(h,i,alt),w10=h.wind_speed_10m[i],g10=h.wind_gusts_10m[i];
+  if(w==null)add("Wind op "+alt+" m","n.b.",-1,"");else add(`Wind op ${alt} m`,fmt(w)+" m/s",w>wMax?2:w>wWarn?1:0,`limiet ${fmt(wMax)} m/s, opgelet vanaf ${fmt(wWarn)} m/s`);
+  const gf=w10>0.5&&g10!=null?Math.max(1,g10/w10):1.4,gA=w!=null?w*gf:null;
+  add("Rukwind op vlieghoogte (schatting)",fmt(gA)+" m/s",gA==null?-1:gA>wMax*1.2?2:gA>wMax?1:0,`rukwind 10 m: ${fmt(g10)} m/s, factor ${fmt(gf,2)}`);
+  add("Wind bij opstijgen/landen (10 m)",`${fmt(w10)} m/s ${dirTxt(h.wind_direction_10m[i])}`,w10>wMax?2:w10>wWarn?1:0,"");
+  const pr=h.precipitation[i]||0,pp=h.precipitation_probability[i];
+  let ps;if(p.rain==="none")ps=pr>=0.1?2:pp!=null&&pp>=40?1:0;else ps=pr>2?2:pr>=0.3||(pp!=null&&pp>=60)?1:0;
+  add("Neerslag",`${fmt(pr)} mm/u · kans ${pp==null?"n.b.":pp+" %"}`,ps,p.rain==="none"?"toestel niet waterdicht":"IP55, druppels op lens beperken beeldkwaliteit");
+  const wc=h.weather_code[i];const wcs=[95,96,99,45,48,56,57,66,67,71,73,75,77,85,86].includes(wc)?2:[82].includes(wc)?1:0;
+  add("Weertype",WC[wc]||("code "+wc),wcs,wcs===2?"onweer, mist, sneeuw of ijzel":"");
+  const vis=h.visibility[i];
+  add("Zicht",vis==null?"n.b.":vis>=10000?"> 10 km":fmt(vis/1000)+" km",vis==null?-1:vis<common.visNo?2:vis<common.visWarn?1:0,"VLOS");
+  const T=h.temperature_2m[i],Td=h.dew_point_2m[i],base=T!=null&&Td!=null?Math.max(0,125*(T-Td)):null,cl=h.cloud_cover_low[i];
+  add("Wolkenbasis (schatting)",base==null?"n.b.":`${Math.round(base)} m · lage bewolking ${cl}%`,base==null?-1:(cl>=50&&base<alt+30)?2:(cl>=30&&base<alt+100)?1:0,"125 m × (T − dauwpunt)");
+  let ts=T<p.tMin||T>p.tMax?2:0,tn=`toestel ${p.tMin} tot ${p.tMax} °C`;
+  if(!ts&&T<=3&&(T-Td<2||pr>0)){ts=1;tn="ijzelrisico op rotors (koud en vochtig)"}
+  else if(!ts&&T<common.coldWarn){ts=1;tn="batterijen voorverwarmen, kortere vliegtijd"}
+  add("Temperatuur",fmt(T)+" °C",ts,tn);
+  const kb=S.kp.filter(k=>k.ms<=ms).pop();
+  add("Kp-index (GNSS/RTK)",kb?fmt(kb.kp,2)+(kb.o==="predicted"?" (verwacht)":""):"n.b.",kb?kb.kp>=common.kpNo?2:kb.kp>=common.kpWarn?1:0:-1,"geomagnetische storing beïnvloedt RTK-fix");
+  const d=S.w.daily;let rise=null,set=null;for(let k=0;k<d.time.length;k++)if(ms>=d.time[k]*1000&&ms<d.time[k]*1000+864e5){rise=d.sunrise[k]*1000;set=d.sunset[k]*1000}
+  const day=rise!=null&&ms>=rise&&ms+36e5<=set+1;
+  add("Daglicht",rise?`op ${hh(rise)} · onder ${hh(set)}`:"n.b.",day?0:common.night?1:2,day?"":"uur valt (deels) buiten zonsopgang/-ondergang");
+  const el=sunElev(ms+18e5,lat,lon);
+  add("Zonnehoogte",fmt(el)+"°",el<0?(day?1:-1):el<common.sunMin?1:0,el<common.sunMin&&el>=0?"lange schaduwen in orthofoto":"");
+  const st=Math.max(...it.map(x=>x.st));
+  return{st,it,day,ms};
+}
+
+function analyse(){
+  const h=S.w.hourly,now=Date.now()-36e5;
+  S.hours=[];for(let i=0;i<h.time.length;i++)if(h.time[i]*1000>now&&S.hours.length<48)S.hours.push(Object.assign({i},evalHour(i)));
+  if(S.sel>=S.hours.length)S.sel=0;
+  renderTimeline();renderDetail();renderWindows();
+}
+
+function renderDetail(){
+  const H=S.hours[S.sel];if(!H)return;
+  const v=$("verdict");v.className="verdict s"+H.st;
+  const why=H.it.filter(x=>x.st===H.st&&H.st>0).map(x=>x.f.toLowerCase());
+  v.innerHTML=`<div><b>${LBL[H.st]||"Onbekend"}</b><span>${esc(dayname(H.ms))} ${esc(hh(H.ms))} · ${esc(prof[$("prof").value].name)} op ${+$("alt").value} m${why.length?" · "+esc(why.join(", ")):""}</span></div>`;
+  $("tbl").hidden=false;
+  $("rows").innerHTML=H.it.map(x=>`<tr><td>${esc(x.f)}${x.note?`<span class="note">${esc(x.note)}</span>`:""}</td><td class="v">${esc(x.v)}</td><td><i class="dot d${x.st}"></i>${x.st<0?"geen data":LBL[x.st]}</td></tr>`).join("");
+}
+
+function renderTimeline(){
+  const by={};S.hours.forEach((H,k)=>{const d=dayname(H.ms);(by[d]=by[d]||[]).push([H,k])});
+  $("days").innerHTML=Object.entries(by).map(([d,arr])=>{
+    const first=+new Date(arr[0][0].ms).toLocaleString("en-GB",{hour:"2-digit",hourCycle:"h23",timeZone:tz});
+    const pad=Array.from({length:first},()=>'<span class="hr blank"></span>').join("");
+    return`<div class="day"><h3>${esc(d)}</h3><div class="hrs">${pad}${arr.map(([H,k])=>`<button type="button" class="hr ${H.day?"":"night"} ${k===S.sel?"sel":""}" style="background:var(--${["go","warn","no"][H.st]||"unk"})" data-k="${k}" aria-label="${esc(hh(H.ms))} ${LBL[H.st]||""}">${esc(hh(H.ms).slice(0,2))}</button>`).join("")}</div></div>`}).join("");
+}
+$("days").addEventListener("click",e=>{const b=e.target.closest("button[data-k]");if(!b)return;S.sel=+b.dataset.k;renderTimeline();renderDetail()});
+
+function renderWindows(){
+  const out=[];let cur=null;
+  S.hours.forEach(H=>{const ok=H.st===0&&H.day;if(ok){if(!cur)cur={a:H.ms,b:H.ms+36e5};else cur.b=H.ms+36e5}else if(cur){out.push(cur);cur=null}});
+  if(cur)out.push(cur);
+  $("win").innerHTML=out.length?out.map(w=>`<li><b>${esc(dayname(w.a))}</b> ${esc(hh(w.a))} tot ${esc(hh(w.b))} <span class="note">${Math.round((w.b-w.a)/36e5)} uur zonder beperkingen</span></li>`).join(""):'<li style="border-color:var(--no);background:transparent">Geen volledig groene daglichtvensters in de komende 48 uur. Bekijk de oranje uren en hun reden.</li>';
+}
+
+function hav(a,b,c,d){const r=Math.PI/180,x=Math.sin((c-a)*r/2)**2+Math.cos(a*r)*Math.cos(c*r)*Math.sin((d-b)*r/2)**2;return 12742*Math.asin(Math.sqrt(x))}
+function renderLoc(){
+  const L=S.loc;$("loc").textContent=L.label;
+  $("coords").textContent=`WGS84 ${fmt(L.lat,5)}, ${fmt(L.lon,5)}`+(L.x72?` · Lambert 72 X ${fmt(L.x72,1)} Y ${fmt(L.y72,1)}${L.l72calc?" (omgerekend, indicatief)":""}`:"")+(L.src?` · bron: ${L.src}`:"")+(S.w?` · terreinhoogte model ${fmt(S.w.elevation,0)} m`:"")+(L.zone?` · zone ${fmt(L.zone.ha,2)} ha, verste hoekpunt ${fmt(L.zone.far,0)} m van het midden`:"");
+  $("links").innerHTML=`<a href="https://map.droneguide.be/" target="_blank" rel="noopener">Geozones op Droneguide</a><a href="https://www.windy.com/${L.lat.toFixed(3)}/${L.lon.toFixed(3)}?${L.lat.toFixed(3)},${L.lon.toFixed(3)},12" target="_blank" rel="noopener">Windy op locatie</a><a href="https://www.google.com/maps?q=${L.lat},${L.lon}" target="_blank" rel="noopener">Kaart</a>`;
+  const pts=L.zone?Z.pts:[[L.lat,L.lon]];
+  const near=AERO.map(a=>[a,Math.min(...pts.map(q=>hav(q[0],q[1],a[2],a[3])))]).sort((x,y)=>x[1]-y[1]).slice(0,4);
+  $("ap").innerHTML=`<b>Dichtstbijzijnde vliegvelden</b> <span class="note">indicatief, hemelsbreed tot het vliegveld${L.zone?", gemeten vanaf het dichtstbijzijnde hoekpunt":""}. Of je in een geozone (CTR, RMZ, militaire zone) zit, bepaalt enkel Droneguide.</span>`+near.map(([a,d])=>`<div>${esc(a[0])} ${esc(a[1])} <span class="mono">${fmt(d)} km</span></div>`).join("");
+}
+
+/* ---------- kaart en zone ---------- */
+let map=null,pin=null;
+const Z={pts:[],drawing:false,closed:false,shape:null,mk:[]};
+const L72="+proj=lcc +lat_0=90 +lon_0=4.36748666666667 +lat_1=51.1666672333333 +lat_2=49.8333339 +x_0=150000.013 +y_0=5400088.438 +ellps=intl +towgs84=-106.8686,52.2978,-103.7239,0.3366,-0.457,1.8422,-1.2747 +units=m +no_defs";
+const toL72=(lat,lon)=>window.proj4?window.proj4("EPSG:4326",L72,[lon,lat]):null;
+
+function metrics(){
+  const p=Z.pts;if(p.length<3)return null;
+  const R=6371008.8,r=Math.PI/180,la0=p.reduce((s,q)=>s+q[0],0)/p.length*r;
+  const xy=p.map(q=>[R*q[1]*r*Math.cos(la0),R*q[0]*r]);
+  let A=0,cx=0,cy=0,per=0;
+  for(let i=0;i<xy.length;i++){const[a,b]=xy[i],[c,d]=xy[(i+1)%xy.length],k=a*d-c*b;A+=k;cx+=(a+c)*k;cy+=(b+d)*k;per+=Math.hypot(c-a,d-b)}
+  A/=2;cx/=6*A;cy/=6*A;
+  const c={lat:cy/R/r,lon:cx/(R*Math.cos(la0))/r};
+  const far=Math.max(...xy.map(([a,b])=>Math.hypot(a-cx,b-cy)));
+  return{ha:Math.abs(A)/1e4,per,c,far};
+}
+function zinfo(){
+  const m=Z.closed?metrics():null;
+  $("zinfo").textContent=Z.drawing?`Tekenen: ${Z.pts.length} punt${Z.pts.length===1?"":"en"}${Z.pts.length>=3?", klik eerste punt of dubbelklik om te sluiten":""}`:
+    m?`Zone ${fmt(m.ha,2)} ha · omtrek ${fmt(m.per,0)} m · verste hoekpunt ${fmt(m.far,0)} m van het midden`:"Geen zone getekend";
+  $("draw").classList.toggle("on",Z.drawing);$("draw").textContent=Z.drawing?"Tekenen stoppen":Z.closed?"Opnieuw tekenen":"Zone tekenen";
+  $("undo").disabled=!Z.pts.length;$("clear").disabled=!Z.pts.length;
+  ["zcheck","kml","cpl72","cpgj"].forEach(id=>$(id).disabled=!(Z.closed&&Z.pts.length>=3));
+  $("cpl72").hidden=!window.proj4;
+}
+function redraw(){
+  if(!map)return;
+  if(Z.shape)map.removeLayer(Z.shape);Z.mk.forEach(m=>map.removeLayer(m));Z.mk=[];Z.shape=null;
+  const st={color:"#d6127e",weight:3,fillOpacity:.15};
+  if(Z.pts.length)Z.shape=(Z.closed&&Z.pts.length>=3?L.polygon(Z.pts,st):L.polyline(Z.pts,Object.assign({dashArray:"6 6"},st))).addTo(map);
+  Z.pts.forEach((q,i)=>{
+    const m=L.marker(q,{draggable:true,icon:L.divIcon({className:"vx"+(i===0?" first":""),iconSize:[16,16]})}).addTo(map);
+    m.on("drag",e=>{const ll=e.target.getLatLng();Z.pts[i]=[ll.lat,ll.lng];Z.shape&&Z.shape.setLatLngs(Z.pts);zinfo()});
+    m.on("dragend",()=>{store.set("zone",Z.closed?Z.pts:[])});
+    m.on("click",ev=>{L.DomEvent.stop(ev);if(Z.drawing&&i===0&&Z.pts.length>=3)closeZone()});
+    Z.mk.push(m);
+  });
+  zinfo();
+}
+function closeZone(){Z.drawing=false;Z.closed=Z.pts.length>=3;if(!Z.closed)Z.pts=[];store.set("zone",Z.closed?Z.pts:[]);redraw()}
+function zoneLoc(){const m=metrics();return{lat:m.c.lat,lon:m.c.lon,label:`Getekende zone, ${fmt(m.ha,2)} ha (check op het zonemidden)`,src:"getekende zone",zone:m}}
+function outText(t){const o=$("out");o.hidden=false;o.value=t;o.select();try{navigator.clipboard.writeText(t).then(()=>msg("Gekopieerd naar klembord"),()=>msg("Selecteer en kopieer de tekst onder de kaart"))}catch(e){msg("Selecteer en kopieer de tekst onder de kaart")}}
+
+if(window.L){
+  map=L.map("map",{doubleClickZoom:false}).setView([51.05,3.1],9);
+  const vl=(svc,layer)=>L.tileLayer(`https://geo.api.vlaanderen.be/${svc}/wmts?SERVICE=WMTS&REQUEST=GetTile&VERSION=1.0.0&LAYER=${layer}&STYLE=&FORMAT=image/png&TILEMATRIXSET=GoogleMapsVL&TILEMATRIX={z}&TILEROW={y}&TILECOL={x}`,{maxZoom:21,maxNativeZoom:19,attribution:"Digitaal Vlaanderen"});
+  const bases={
+    "OpenStreetMap":L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png",{maxZoom:21,maxNativeZoom:19,attribution:"© OpenStreetMap"}),
+    "Orthofoto Vlaanderen (winter, meest recent)":vl("OMWRGBMRVL","omwrgbmrvl"),
+    "GRB basiskaart":vl("GRB","grb_bsk"),
+    "Esri luchtfoto":L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",{maxZoom:21,maxNativeZoom:19,attribution:"Esri World Imagery"})
+  };
+  const bk=store.get("base","OpenStreetMap");(bases[bk]||bases.OpenStreetMap).addTo(map);
+  L.control.layers(bases,null,{collapsed:true}).addTo(map);L.control.scale({imperial:false}).addTo(map);
+  map.on("baselayerchange",e=>store.set("base",e.name));
+  map.on("click",async e=>{
+    const{lat,lng}=e.latlng;
+    if(Z.drawing){Z.pts.push([lat,lng]);redraw();return}
+    let loc={lat,lon:lng,label:`Punt op kaart ${fmt(lat,5)}, ${fmt(lng,5)}`,src:"kaart"};
+    try{const r=await fetch(`https://geo.api.vlaanderen.be/geolocation/v4/Location?c=1&latlon=${lat},${lng}`);if(r.ok){const j=await r.json(),R0=j.LocationResult&&j.LocationResult[0];if(R0)loc.label=`Punt op kaart, nabij ${R0.FormattedAddress}`}}catch(err){}
+    run(loc);
+  });
+  map.on("dblclick",()=>{if(Z.drawing)closeZone()});
+  const saved=store.get("zone",[]);if(saved.length>=3){Z.pts=saved;Z.closed=true;redraw();map.fitBounds(L.polygon(saved).getBounds(),{padding:[30,30]})}
+}else{$("map").outerHTML='<div class="card empty">Kaartbibliotheek kon niet laden. Controleer de internetverbinding.</div>'}
+zinfo();
+
+$("draw").addEventListener("click",()=>{if(Z.drawing){closeZone();return}Z.pts=[];Z.closed=false;Z.drawing=true;redraw()});
+$("undo").addEventListener("click",()=>{Z.pts.pop();if(Z.closed&&Z.pts.length<3){Z.closed=false;Z.drawing=true}store.set("zone",Z.closed?Z.pts:[]);redraw()});
+$("clear").addEventListener("click",()=>{Z.pts=[];Z.closed=false;Z.drawing=false;store.set("zone",[]);$("out").hidden=true;redraw()});
+$("zcheck").addEventListener("click",()=>{if(Z.closed)run(zoneLoc())});
+$("kml").addEventListener("click",()=>{
+  const ring=Z.pts.concat([Z.pts[0]]).map(q=>`${q[1].toFixed(8)},${q[0].toFixed(8)},0`).join(" ");
+  const name=($("addr").value.trim()||"NBW vliegzone").replace(/[^\p{L}\p{N} ._-]/gu,"").slice(0,60)||"NBW vliegzone";
+  const kml=`<?xml version="1.0" encoding="UTF-8"?>\n<kml xmlns="http://www.opengis.net/kml/2.2"><Document><name>${esc(name)}</name><Placemark><name>${esc(name)}</name><Polygon><outerBoundaryIs><LinearRing><coordinates>${ring}</coordinates></LinearRing></outerBoundaryIs></Polygon></Placemark></Document></kml>\n`;
+  const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([kml],{type:"application/vnd.google-earth.kml+xml"}));a.download=name+".kml";document.body.appendChild(a);a.click();setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove()},1000);
+  msg("KML gedownload ("+Z.pts.length+" hoekpunten)");
+});
+$("cpl72").addEventListener("click",()=>{outText("Punt;X_L72;Y_L72\n"+Z.pts.map((q,i)=>{const p=toL72(q[0],q[1]);return`P${i+1};${p[0].toFixed(2)};${p[1].toFixed(2)}`}).join("\n"))});
+$("cpgj").addEventListener("click",()=>{outText(JSON.stringify({type:"Feature",properties:{naam:$("addr").value.trim()||"NBW vliegzone",oppervlakte_ha:+metrics().ha.toFixed(3)},geometry:{type:"Polygon",coordinates:[Z.pts.concat([Z.pts[0]]).map(q=>[+q[1].toFixed(8),+q[0].toFixed(8)])]}}))});
+
+function mapShow(loc){
+  if(!map)return;
+  if(!pin)pin=L.circleMarker([loc.lat,loc.lon],{radius:8,color:"#13242e",weight:3,fillColor:"#fff",fillOpacity:1}).addTo(map);else pin.setLatLng([loc.lat,loc.lon]);
+  if(loc.zone)map.fitBounds(L.polygon(Z.pts).getBounds(),{padding:[30,30]});else if(loc.src!=="kaart")map.setView([loc.lat,loc.lon],Math.max(map.getZoom(),16));
+}
+
+async function run(loc){
+  msg("Weersverwachting en Kp-index ophalen...");
+  try{
+    S.loc=loc;if(!loc.x72&&window.proj4){const p=toL72(loc.lat,loc.lon);loc.x72=p[0];loc.y72=p[1];loc.l72calc=true}
+    mapShow(loc);
+    const[w,kp]=await Promise.all([loadWeather(loc.lat,loc.lon),loadKp()]);
+    S.w=w;S.kp=kp;S.sel=0;renderLoc();analyse();
+    msg(`Bijgewerkt om ${hh(Date.now())}${kp.length?"":" (Kp-index niet beschikbaar)"}`);
+  }catch(e){msg(e.message||"Ophalen mislukt. Controleer de internetverbinding.")}
+}
+$("f").addEventListener("submit",async e=>{
+  e.preventDefault();const q=$("addr").value.trim();if(!q)return;store.set("addr",q);
+  msg("Adres zoeken...");
+  try{run(await geocode(q))}catch(err){msg(err.message||"Adres niet gevonden.")}
+});
+$("geo").addEventListener("click",()=>{
+  if(!navigator.geolocation){msg("Locatie niet beschikbaar in deze browser.");return}
+  msg("Locatie bepalen...");
+  navigator.geolocation.getCurrentPosition(p=>run({lat:p.coords.latitude,lon:p.coords.longitude,label:"Huidige locatie",src:"GPS toestel"}),()=>msg("Locatie geweigerd of niet beschikbaar."),{enableHighAccuracy:true,timeout:10000});
+});
+if($("addr").value)$("f").requestSubmit();
+}
+</script>
+</body>
+</html>
